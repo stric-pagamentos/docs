@@ -1,0 +1,101 @@
+---
+title: "Rate limits and request throttling"
+description: "Stater enforces per-key rate limits. Exceeding them returns 429 with a Retry-After header. Learn exponential backoff and how webhooks reduce polling load."
+---
+
+Stater Platform enforces rate limits per API key and per account to ensure fair usage and system stability. When you exceed the limit, the API responds with `429 RATE_LIMIT_EXCEEDED` and tells you exactly how long to wait before retrying.
+
+## When you hit the limit
+
+A `429` response includes a `Retry-After` header specifying the number of seconds to wait:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 30
+Content-Type: application/json
+
+{
+  "error": {
+    "code": "RATE_LIMIT_EXCEEDED",
+    "message": "Too many requests. Retry after the indicated delay."
+  }
+}
+```
+
+Always read and respect the `Retry-After` value. Retrying before the interval expires will continue to return `429` and counts toward your request total.
+
+## Checking your rate limit policy
+
+To see the rate limits configured for a specific account, including the per-route effective limits and any multiplier applied to that account, call:
+
+```bash
+GET /v1/pix-accounts/{id}/rate-limit
+```
+
+Replace `{id}` with the Pix account ID (`pixAccountId`)—the same ID returned by `GET /v1/account` and used in webhook URLs.
+
+```bash
+curl "https://stater.stric.io/v1/pix-accounts/{id}/rate-limit" \
+  -H "Authorization: Bearer $STRIC_API_KEY"
+```
+
+## Exponential backoff with jitter
+
+The recommended retry strategy is exponential backoff with jitter: start by waiting for the `Retry-After` duration, then double the wait on each subsequent retry, adding a small random offset to prevent synchronized retries across multiple clients.
+
+<CodeGroup>
+
+```python Python
+import time
+import random
+
+def with_backoff(fn, max_retries=5):
+    for attempt in range(max_retries + 1):
+        try:
+            return fn()
+        except RateLimitError as e:
+            if attempt == max_retries:
+                raise
+            base = e.retry_after if e.retry_after else (2 ** attempt)
+            jitter = random.random() * 0.5
+            time.sleep(base + jitter)
+```
+
+```javascript Node.js
+async function withBackoff(fn, maxRetries = 5) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err.code !== "RATE_LIMIT_EXCEEDED" || attempt === maxRetries) {
+        throw err;
+      }
+      const base = err.retryAfter ?? Math.pow(2, attempt);
+      const jitter = Math.random() * 0.5;
+      await new Promise((resolve) =>
+        setTimeout(resolve, (base + jitter) * 1000)
+      );
+    }
+  }
+}
+```
+
+</CodeGroup>
+
+## Best practices
+
+<AccordionGroup>
+  <Accordion title="Use webhooks instead of polling" icon="gauge-high">
+    Polling for payment status in a tight loop is the most common cause of hitting rate limits. Use webhooks to receive real-time notifications when a payment is received or a charge is paid. See [Webhooks](/guides/webhooks).
+  </Accordion>
+  <Accordion title="Cache stable data" icon="layer-group">
+    Results from Pix key lookups (`POST /v1/dict/lookup`) are cacheable for several hours—the response includes `"cached": true` when Stater returns a cached result. Fee structures and limits change infrequently and are also good candidates for caching.
+  </Accordion>
+  <Accordion title="Paginate listing requests carefully" icon="list">
+    Use the `limit` and `cursor` parameters on listing endpoints (`GET /v1/charges`, `GET /v1/statement`, etc.) rather than requesting large pages repeatedly. Fetching smaller pages in sequence is less likely to trigger rate limits than bulk requests.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  Rate limits are applied per API key and per account. If you operate across multiple accounts with a multi-account key, each account's limits are tracked independently.
+</Note>

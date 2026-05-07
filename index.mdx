@@ -1,0 +1,65 @@
+---
+title: "Stater Platform: Pix API for Developers"
+description: "Send and receive Brazilian instant payments via Pix. Create QR Code charges, look up key holders, pay via BR Code, and get real-time webhook notifications."
+---
+
+Stater Platform is a unified REST API for Brazilian instant payments (Pix). With a single integration you can send money by Pix key, generate QR Code charges for receivables, decode and pay BR Codes (copia e cola), query the Pix directory (DICT), and receive real-time event notifications via webhooks — all secured by Bearer API keys and built for production from day one.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Make your first authenticated API call in under 5 minutes.
+  </Card>
+  <Card title="Send a Pix" icon="paper-plane" href="/guides/send-pix">
+    Step-by-step: look up a Pix key holder, then transfer funds.
+  </Card>
+  <Card title="Receive a Pix" icon="qrcode" href="/guides/receive-pix">
+    Create QR Code charges and reconcile payments via webhook or statement.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api-reference/introduction">
+    Explore all 24 endpoints with an interactive OpenAPI playground.
+  </Card>
+</CardGroup>
+
+## How it works
+
+<Steps>
+  <Step title="Get your API key">
+    Log in to the [Stater dashboard](https://ib.staterpay.com.br) and generate an API key under **Settings → API keys**. Store it securely as an environment variable — never commit it to source control.
+  </Step>
+  <Step title="Authenticate your requests">
+    Add `Authorization: Bearer <your-api-key>` to every request. If your key operates across multiple accounts, also include `X-Pix-Account-Id` to specify which account the operation applies to.
+  </Step>
+  <Step title="Start sending or receiving Pix">
+    Send money with `POST /v1/payouts` using a Pix key, or generate a QR Code charge with `POST /v1/charges`. Add idempotency keys to all write requests to safely retry on failure.
+  </Step>
+  <Step title="Subscribe to webhooks">
+    Register an HTTPS endpoint with `POST /v1/webhooks` to receive real-time events (`pix.in.received`, `pix.charge.paid`, `pix.payout.*`) instead of polling.
+  </Step>
+</Steps>
+
+## Key capabilities
+
+<CardGroup cols={3}>
+  <Card title="Pix Transfers" icon="bolt">
+    Send funds to any Pix key (CPF, CNPJ, email, phone, EVP) or pay a BR Code directly.
+  </Card>
+  <Card title="QR Code Charges" icon="qrcode">
+    Create static, debtor, or due-date charges with fine support. Each charge includes a ready-to-use `brCode`.
+  </Card>
+  <Card title="Pix Key Lookup" icon="magnifying-glass">
+    Resolve any Pix key to its holder's name and bank details before sending a transfer.
+  </Card>
+  <Card title="Real-time Webhooks" icon="bell">
+    Get notified instantly when a payment is received, a charge is paid, or a payout status changes.
+  </Card>
+  <Card title="Account & Balance" icon="wallet">
+    Query your current balance, transaction history, and payment limits in one place.
+  </Card>
+  <Card title="Safe Retries" icon="rotate">
+    Every write endpoint supports idempotency keys — retry safely without risk of duplicate transactions.
+  </Card>
+</CardGroup>
+
+<Tip>
+  The API base URL is **`https://stater.stric.io`**. Use the environment variable `STRIC_BASE_URL` in your code to make switching environments easy.
+</Tip>

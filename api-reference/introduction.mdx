@@ -1,0 +1,132 @@
+---
+title: "Stater Platform API reference overview"
+description: "REST API for Brazilian Pix payments at stater.stric.io. Endpoints use Bearer auth, string centavos for amounts, and Idempotency-Key on all POST requests."
+---
+
+The Stater Platform API is a REST API for Brazilian Pix payments. It exposes 24 operations across 7 resource groups, covering everything from account inspection and balance queries to creating QR Code charges, sending Pix transfers, decoding BR Codes, and registering webhook endpoints. All requests are made to `https://stater.stric.io`.
+
+## Base URL
+
+```
+https://stater.stric.io
+```
+
+## Authentication
+
+Every request must include a `Authorization` header with your API key as a Bearer token:
+
+```bash
+Authorization: Bearer <your-api-key>
+```
+
+<Info>
+  See the [Authentication guide](/guides/authentication) for instructions on obtaining and rotating your API key.
+</Info>
+
+## Request conventions
+
+### Monetary amounts
+
+All monetary values in request bodies and responses are represented as **strings in centavos** (Brazilian cents). For example, `"1050"` represents R$ 10,50.
+
+<Info>
+  See the [Money format guide](/guides/money-format) for details on how to format and parse monetary values correctly.
+</Info>
+
+### Idempotency
+
+Every `POST` request must include an `Idempotency-Key` header. This key must be between 8 and 64 characters. Repeating a request with the same method, path, body, and idempotency key returns the original response — safe for retries after network failures.
+
+```bash
+Idempotency-Key: a1b2c3d4-e5f6-7890
+```
+
+Sending a conflicting body with a previously used key returns a `409` response.
+
+<Info>
+  See the [Idempotency guide](/guides/idempotency) for guidance on generating and reusing idempotency keys.
+</Info>
+
+### Multi-account API keys
+
+If your API key is not bound to a single Pix account, include the `X-Pix-Account-Id` header to specify which account the operation should act on:
+
+```bash
+X-Pix-Account-Id: <pix-account-id>
+```
+
+### Content-Type
+
+All `POST` request bodies must be JSON. Set the `Content-Type` header accordingly:
+
+```bash
+Content-Type: application/json
+```
+
+### Example authenticated request
+
+```bash
+curl https://stater.stric.io/v1/account \
+  -H "Authorization: Bearer <your-api-key>"
+```
+
+### Example POST request with all headers
+
+```bash
+curl -X POST https://stater.stric.io/v1/payouts \
+  -H "Authorization: Bearer <your-api-key>" \
+  -H "Idempotency-Key: my-unique-key-001" \
+  -H "Content-Type: application/json" \
+  -d '{"pixKey": "example@email.com", "amountCents": "5000"}'
+```
+
+## Response conventions
+
+Successful responses return HTTP `200` or `201` with a JSON body.
+
+Error responses use a consistent structure across all endpoints:
+
+```json
+{
+  "error": {
+    "code": "INSUFFICIENT_BALANCE",
+    "message": "Account balance is too low for this transfer.",
+    "details": {
+      "availableCents": "2000",
+      "requestedCents": "5000"
+    }
+  }
+}
+```
+
+The `error.code` field is a stable string you can use for programmatic error handling. The `error.details` object is optional and provides additional context such as which fields failed validation.
+
+## API groups
+
+<CardGroup cols={2}>
+  <Card title="Account" icon="user">
+    Retrieve account information resolved by your API key, manage Pix keys, and inspect payment limits and fees.
+  </Card>
+  <Card title="Movements" icon="arrow-right-arrow-left">
+    Query your account balance, fetch the transaction statement, and look up individual movement details.
+  </Card>
+  <Card title="Charges" icon="qrcode">
+    Create and manage QR Code Pix charges — list, retrieve, and refresh incoming charge status.
+  </Card>
+  <Card title="Pix Key Lookup" icon="magnifying-glass">
+    Resolve the holder name and banking details associated with any Pix key (CPF, CNPJ, email, phone, or EVP) via DICT before initiating a transfer.
+  </Card>
+  <Card title="Pix Transfers" icon="paper-plane">
+    Send Pix payments to third parties by Pix key — create, list, and retrieve transfers and their associated movements.
+  </Card>
+  <Card title="QR Code Payments" icon="camera">
+    Pay via BR Code (copia e cola): first decode the BR Code with `POST /v1/qr-code/decode`, then submit payment with `POST /v1/payouts/qr-code`. Decoding is required before payment.
+  </Card>
+  <Card title="Webhooks" icon="bolt">
+    Register HTTPS URLs to receive real-time `POST` notifications for Pix events such as `pix.in.received` and `pix.charge.paid`.
+  </Card>
+</CardGroup>
+
+## Interactive playground
+
+Every endpoint page in this reference includes an interactive **Try it** panel powered by the OpenAPI spec. You can send live requests directly from the browser using your API key — no additional tooling required.

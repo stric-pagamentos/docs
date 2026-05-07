@@ -1,0 +1,69 @@
+---
+title: "Authenticate with Stater Platform"
+description: "Pass your API key as a Bearer token in every request. Use X-Pix-Account-Id to target a specific account when your key is not account-bound."
+---
+
+Every request to the Stater Platform API must include a valid API key in the `Authorization` header as a Bearer token. Without it, the API rejects the request with a `401 UNAUTHORIZED` error.
+
+## The Authorization header
+
+Send your API key in every request:
+
+```http
+Authorization: Bearer <your-api-key>
+```
+
+## Types of API keys
+
+Stater Platform supports two types of API keys with different scopes:
+
+| Type | Description | `X-Pix-Account-Id` required? |
+| ---- | ----------- | ----------------------------- |
+| **Account-bound** | The key is tied to a single Pix account. The API resolves the account automatically. | No |
+| **Multi-account** | The key can operate across multiple Pix accounts. You must specify which account each request targets. | Yes |
+
+## The X-Pix-Account-Id header
+
+When using a multi-account key, include `X-Pix-Account-Id` in every request that operates on a specific account:
+
+```http
+Authorization: Bearer <your-api-key>
+X-Pix-Account-Id: <pix-account-id>
+```
+
+<Warning>
+  If your key is not account-bound and you omit `X-Pix-Account-Id`, the API returns `400 VALIDATION_ERROR`. Always include this header when operating with a multi-account key.
+</Warning>
+
+## Getting your API keys
+
+Issue and revoke keys from the [Stater Platform dashboard](https://ib.staterpay.com.br) under **Settings → API keys**. Key management is handled entirely through the dashboard, not through the API.
+
+## Best practices
+
+<AccordionGroup>
+  <Accordion title="Store keys in environment variables" icon="shield-check">
+    Never hard-code API keys in your source code or commit them to version control. In production, use a secrets manager such as AWS Secrets Manager, HashiCorp Vault, or GCP Secret Manager.
+
+    ```bash
+    export STRIC_API_KEY="your-api-key-here"
+    ```
+  </Accordion>
+  <Accordion title="Rotate keys every 90 days" icon="rotate">
+    Create the new key first, update all services that use it, then revoke the old key. This avoids downtime during rotation.
+  </Accordion>
+  <Accordion title="Use one key per application" icon="layer-group">
+    Assign a separate key to each application or service. This makes auditing easier, allows granular revocation, and helps you identify the source of incidents quickly.
+  </Accordion>
+  <Accordion title="Monitor key usage" icon="chart-line">
+    When requests fail, log the HTTP status code, `error.code`, and any correlation headers from the response. This information speeds up support significantly. See [Errors](/guides/errors) for more on error codes.
+  </Accordion>
+</AccordionGroup>
+
+## Authentication errors
+
+| Status | Code | Likely cause |
+| ------ | ---- | ------------ |
+| `401` | `UNAUTHORIZED` | API key is missing, malformed, expired, or revoked |
+| `403` | `FORBIDDEN` | Key does not have permission for this operation |
+| `400` | `VALIDATION_ERROR` | `X-Pix-Account-Id` is missing when required |

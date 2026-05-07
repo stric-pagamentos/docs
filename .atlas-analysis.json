@@ -1,0 +1,94 @@
+{
+  "projectType": "api-service",
+  "projectName": "Stater Platform",
+  "projectDescription": "A REST API for Brazilian instant payments (Pix) that lets developers send and receive money, generate QR Code charges, look up Pix key holders, and receive real-time webhook notifications.",
+  "theme": "luma",
+  "primaryColor": "#1be39b",
+  "lightColor": "#0c8c5c",
+  "darkColor": "#040404",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guides",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "guides/authentication",
+              "guides/money-format",
+              "guides/idempotency",
+              "guides/errors",
+              "guides/rate-limits"
+            ]
+          },
+          {
+            "group": "Common Flows",
+            "pages": [
+              "guides/send-pix",
+              "guides/receive-pix",
+              "guides/webhooks"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api-reference/introduction"
+            ]
+          },
+          {
+            "group": "Endpoints",
+            "openapi": "api-reference/openapi.yaml"
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Send Pix transfers by key (CPF, CNPJ, email, phone, EVP)",
+    "Create QR Code charges (simple, debtor, or with due date/fine)",
+    "Pix key holder lookup via DICT",
+    "Pay QR Codes via BR Code decode + payout",
+    "Real-time webhook notifications for all Pix events",
+    "Account balance and statement (with pagination and filters)",
+    "Idempotent writes with Idempotency-Key header",
+    "Multi-account support via X-Pix-Account-Id header"
+  ],
+  "publicApiSurface": [
+    "GET /v1/account",
+    "GET /v1/account/pix-keys",
+    "GET /v1/account/limits",
+    "GET /v1/balance",
+    "GET /v1/statement",
+    "GET /v1/statement/summary",
+    "GET /v1/movements/{id}",
+    "POST /v1/charges",
+    "GET /v1/charges",
+    "GET /v1/charges/{id}",
+    "POST /v1/charges/{id}/refresh",
+    "POST /v1/dict/lookup",
+    "POST /v1/payouts",
+    "GET /v1/payouts",
+    "GET /v1/payouts/{id}",
+    "GET /v1/payouts/{id}/movement",
+    "POST /v1/qr-code/decode",
+    "POST /v1/payouts/qr-code",
+    "POST /v1/webhooks",
+    "GET /v1/webhooks",
+    "GET /v1/webhooks/{id}",
+    "DELETE /v1/webhooks/{id}",
+    "GET /v1/pix-accounts/{id}/fees",
+    "GET /v1/pix-accounts/{id}/rate-limit"
+  ]
+}

@@ -1,0 +1,174 @@
+---
+title: "Error codes and how to handle them"
+description: "Stater returns JSON errors with a stable error.code on every failure. Learn HTTP status codes, domain error codes, and which errors are safe to retry."
+---
+
+When a request fails, Stater Platform always returns a JSON body with a stable `error.code` field. Use `error.code`—not the HTTP status or the human-readable message—in your error-handling logic. Status codes can be ambiguous; `error.code` is specific and stable across API versions.
+
+## Error response format
+
+Every error response follows this structure:
+
+```json
+{
+  "error": {
+    "code": "INSUFFICIENT_BALANCE",
+    "message": "Human-readable description of the error.",
+    "details": {
+      "available": "5000",
+      "requested": "10000"
+    }
+  }
+}
+```
+
+| Field | Description |
+| ----- | ----------- |
+| `error.code` | Stable error code — use this in your error-handling logic |
+| `error.message` | Human-readable description — may change between releases |
+| `error.details` | Optional. Additional context such as invalid field names or relevant values |
+
+## HTTP status codes
+
+### 400 — VALIDATION_ERROR
+
+The request body, query parameters, or path parameters failed validation. Check `error.details` for a map of fields with problems.
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Invalid fields in request.",
+    "details": {
+      "amountCents": "must be a string or number in centavos"
+    }
+  }
+}
+```
+
+A common cause is omitting `X-Pix-Account-Id` when using a multi-account key. See [Authentication](/guides/authentication).
+
+### 401 — UNAUTHORIZED
+
+The API key is missing, malformed, expired, or revoked. Check that you're sending `Authorization: Bearer <key>` with a valid, active key.
+
+### 403 — FORBIDDEN
+
+The API key does not have permission for this operation or for the specified resource. Check that your key has the correct scope for the action you're attempting.
+
+### 404 — NOT_FOUND
+
+The requested resource does not exist. The `error.code` field indicates which resource was not found (for example, `CHARGE_NOT_FOUND` or `PAYOUT_NOT_FOUND`).
+
+### 409 — CONFLICT
+
+The same `Idempotency-Key` was used with a different request body. Generate a new key for this request. See [Idempotency](/guides/idempotency).
+
+### 422 — Domain errors
+
+The operation was rejected by a business rule. The request was well-formed, but the operation cannot be completed in the current state.
+
+| Code | When it occurs |
+| ---- | -------------- |
+| `INSUFFICIENT_BALANCE` | Account balance is lower than the requested amount |
+| `LIMIT_EXCEEDED` | Daily or nightly payment limit has been reached |
+| `INVALID_STATE` | The resource's current state does not allow this action (for example, a charge that is already paid) |
+| `DICT_KEY_NOT_FOUND` | The Pix key does not exist in the DICT directory |
+| `BR_CODE_INVALID` | The BR Code (copia e cola) is expired or invalid |
+
+### 429 — RATE_LIMIT_EXCEEDED
+
+You've sent too many requests. The response includes a `Retry-After` header indicating how many seconds to wait before retrying.
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 30
+```
+
+Implement exponential backoff that respects this header. See [Rate limits](/guides/rate-limits).
+
+### 500 — INTERNAL_ERROR
+
+An unexpected error occurred on Stater's side. This error is generally safe to retry with exponential backoff.
+
+## Retryable vs non-retryable errors
+
+| Category | Codes | Retry? |
+| -------- | ----- | ------ |
+| Transient server errors | `500 INTERNAL_ERROR` | Yes — exponential backoff |
+| Rate limiting | `429 RATE_LIMIT_EXCEEDED` | Yes — wait for `Retry-After` |
+| Timeout (no response) | — | Yes — use the same `Idempotency-Key` |
+| Business rule violations | `422` domain codes | No — fix the underlying condition first |
+| Invalid requests | `400 VALIDATION_ERROR` | No — fix the request body |
+| Auth failures | `401`, `403` | No — check your API key and permissions |
+| Idempotency conflict | `409 CONFLICT` | No — generate a new idempotency key |
+
+## Handling errors in code
+
+<CodeGroup>
+
+```javascript Node.js
+async function callStater(path, options = {}) {
+  const r = await fetch(`${process.env.STRIC_BASE_URL}${path}`, options);
+
+  if (r.ok) return r.json();
+
+  const body = await r.json().catch(() => ({}));
+  const code = body?.error?.code ?? "UNKNOWN";
+
+  switch (code) {
+    case "INSUFFICIENT_BALANCE":
+      throw new BusinessError("Insufficient balance", body.error.details);
+    case "RATE_LIMIT_EXCEEDED": {
+      const retryAfter = parseInt(r.headers.get("Retry-After") ?? "5", 10);
+      await new Promise((resolve) => setTimeout(resolve, retryAfter * 1000));
+      return callStater(path, options); // retry
+    }
+    case "UNAUTHORIZED":
+    case "FORBIDDEN":
+      throw new AuthError(body.error.message);
+    default:
+      throw new ApiError(r.status, code, body.error?.message);
+  }
+}
+```
+
+```python Python
+import os
+import time
+import requests
+
+BASE_URL = os.environ["STRIC_BASE_URL"]
+
+def call_stater(path: str, **kwargs):
+    r = requests.request(
+        kwargs.pop("method", "GET"),
+        f"{BASE_URL}{path}",
+        **kwargs,
+    )
+
+    if r.ok:
+        return r.json()
+
+    body = r.json() if r.content else {}
+    code = body.get("error", {}).get("code", "UNKNOWN")
+
+    if code == "RATE_LIMIT_EXCEEDED":
+        retry_after = int(r.headers.get("Retry-After", "5"))
+        time.sleep(retry_after)
+        return call_stater(path, **kwargs)
+
+    if code in ("UNAUTHORIZED", "FORBIDDEN"):
+        raise AuthError(body["error"]["message"])
+
+    if code == "INSUFFICIENT_BALANCE":
+        raise BusinessError("Insufficient balance", body["error"].get("details"))
+
+    raise ApiError(r.status_code, code, body.get("error", {}).get("message"))
+```
+
+</CodeGroup>
+
+<Tip>
+  Always log `error.code`, not just `error.message`. Error codes are stable and version-safe; messages are human-readable and may change. When contacting support, include `error.code`, the HTTP status, and any correlation headers from the response.
+</Tip>

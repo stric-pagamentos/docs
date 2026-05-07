@@ -1,0 +1,174 @@
+---
+title: "Get started with Stater Platform"
+description: "Make your first Stater Platform API calls: set up your API key, verify authentication by checking your balance, and look up a Pix key holder in 5 minutes."
+---
+
+This guide walks you through your first three API calls: obtaining your API key, verifying authentication by checking your account balance, and looking up the holder of a Pix key. By the end you will have a working integration foundation ready to send and receive payments.
+
+<Steps>
+
+<Step title="Get your API key">
+
+Log in to the [Stater Platform dashboard](https://ib.staterpay.com.br) and navigate to **Settings → API keys** to generate your key. Copy it and store it alongside the API base URL as environment variables — you will use both in every request.
+
+<Warning>
+  Your API key grants full access to its configured scope. Never hard-code it in source code or commit it to a repository. Use environment variables in development and a secrets manager (AWS Secrets Manager, HashiCorp Vault, GCP Secret Manager) in production.
+</Warning>
+
+```bash
+export STRIC_API_KEY="your_api_key_here"
+export STRIC_BASE_URL="https://stater.stric.io"
+```
+
+<Tip>
+  Load these variables in your shell before running the examples below so you can copy and execute each command directly without editing it first.
+</Tip>
+
+</Step>
+
+<Step title="Verify authentication by checking your balance">
+
+Call `GET /v1/balance` to confirm your key is valid and inspect your account balance. A successful response means you are authenticated and ready to make transactions.
+
+<CodeGroup>
+
+```bash cURL
+curl "$STRIC_BASE_URL/v1/balance" \
+  -H "Authorization: Bearer $STRIC_API_KEY"
+```
+
+```python Python
+import os, requests
+
+r = requests.get(
+    f"{os.environ['STRIC_BASE_URL']}/v1/balance",
+    headers={"Authorization": f"Bearer {os.environ['STRIC_API_KEY']}"},
+)
+print(r.json())
+```
+
+```javascript Node.js
+const r = await fetch(`${process.env.STRIC_BASE_URL}/v1/balance`, {
+  headers: { Authorization: `Bearer ${process.env.STRIC_API_KEY}` },
+});
+console.log(await r.json());
+```
+
+</CodeGroup>
+
+Expected response:
+
+```json
+{
+  "available": "150000",
+  "blocked": "0"
+}
+```
+
+<Note>
+  All monetary values in Stater Platform are returned as strings representing centavos (cents). `"150000"` means **R$ 1,500.00**. Keep this in mind when displaying or calculating amounts in your application.
+</Note>
+
+</Step>
+
+<Step title="Look up a Pix key holder">
+
+Before sending a Pix payment, use `POST /v1/dict/lookup` to confirm the recipient's identity and retrieve a `dictLookupId` you can pass to the payout endpoint.
+
+Set `pixKeyType` to one of the supported values that matches your `pixKey`:
+
+| `pixKeyType` | Key format |
+|---|---|
+| `CPF` | Individual taxpayer number (11 digits) |
+| `CNPJ` | Company taxpayer number (14 digits) |
+| `EMAIL` | Email address |
+| `PHONE` | Phone number in E.164 format |
+| `EVP` | Random key (UUID) |
+
+This endpoint requires an `Idempotency-Key` header on every request. Use a freshly generated UUID for each lookup.
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST "$STRIC_BASE_URL/v1/dict/lookup" \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "pixKey": "exemplo@stric.io",
+    "pixKeyType": "EMAIL"
+  }'
+```
+
+```python Python
+import os, uuid, requests
+
+r = requests.post(
+    f"{os.environ['STRIC_BASE_URL']}/v1/dict/lookup",
+    headers={
+        "Authorization": f"Bearer {os.environ['STRIC_API_KEY']}",
+        "Idempotency-Key": str(uuid.uuid4()),
+    },
+    json={"pixKey": "exemplo@stric.io", "pixKeyType": "EMAIL"},
+)
+print(r.json())
+```
+
+```javascript Node.js
+import { randomUUID } from "node:crypto";
+
+const r = await fetch(`${process.env.STRIC_BASE_URL}/v1/dict/lookup`, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.STRIC_API_KEY}`,
+    "Idempotency-Key": randomUUID(),
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    pixKey: "exemplo@stric.io",
+    pixKeyType: "EMAIL",
+  }),
+});
+console.log(await r.json());
+```
+
+</CodeGroup>
+
+Expected response:
+
+```json
+{
+  "id": "dlk_01HXYZ...",
+  "key": "exemplo@stric.io",
+  "keyType": "EMAIL",
+  "owner": { "name": "Maria Silva", "document": "***.123.456-**" },
+  "bankName": "Banco Exemplo",
+  "ispb": "12345678",
+  "branch": "0001",
+  "account": "1234567",
+  "accountType": "CACC",
+  "cached": false
+}
+```
+
+<Tip>
+  Save the `id` from this response. You can pass it as `dictLookupId` when calling `POST /v1/payouts` to link the payout to the verified lookup record.
+</Tip>
+
+</Step>
+
+</Steps>
+
+## Next steps
+
+<CardGroup cols={3}>
+  <Card title="Send a Pix" icon="paper-plane" href="/guides/send-pix">
+    Use `pixKey`, `pixKeyType`, `amountCents`, and optionally `dictLookupId` to transfer funds to any Pix key.
+  </Card>
+  <Card title="Receive a Pix" icon="qrcode" href="/guides/receive-pix">
+    Generate a QR code or payment link to collect payments from customers.
+  </Card>
+  <Card title="Set up webhooks" icon="webhook" href="/guides/webhooks">
+    Subscribe to real-time events for payments, refunds, and account activity.
+  </Card>
+</CardGroup>

@@ -1,0 +1,232 @@
+---
+title: "Webhooks: real-time Pix event notifications"
+description: "Register HTTPS endpoints to receive Pix events in real time. Stater sends POST requests with a JSON envelope and webhook-event-type header for each event."
+---
+
+Webhooks let your server receive real-time notifications whenever something changes in your Stater Platform account — a Pix payment received, a charge paid, a transfer completed. Instead of polling the API for status changes, you register an HTTPS endpoint and Stater Platform posts a `{ event, data }` JSON payload to it as soon as the event occurs. This is faster, cheaper on rate limits, and more reliable than polling.
+
+## Registering a webhook
+
+Call `POST /v1/pix-accounts/{id}/webhooks` with your HTTPS URL and the list of events you want to receive. You can optionally supply an `authToken` — a secret string Stater Platform will include in the `Authorization` header of every delivery so you can verify the request came from Stater.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST "https://stater.stric.io/v1/pix-accounts/$ACCOUNT_ID/webhooks" \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://api.yourcompany.com/webhooks/stater",
+    "events": [
+      "pix.in.received",
+      "pix.charge.paid",
+      "pix.charge.expired",
+      "pix.payout.succeeded",
+      "pix.payout.failed"
+    ],
+    "authToken": "a-strong-secret-you-generated"
+  }'
+```
+
+```javascript Node.js
+const response = await fetch(
+  `https://stater.stric.io/v1/pix-accounts/${accountId}/webhooks`,
+  {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${process.env.STRIC_API_KEY}`,
+      "Idempotency-Key": crypto.randomUUID(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      url: "https://api.yourcompany.com/webhooks/stater",
+      events: [
+        "pix.in.received",
+        "pix.charge.paid",
+        "pix.charge.expired",
+        "pix.payout.succeeded",
+        "pix.payout.failed",
+      ],
+      authToken: process.env.STRIC_WEBHOOK_SECRET,
+    }),
+  }
+);
+
+const webhook = await response.json();
+console.log(webhook.id); // Save this — you'll need it to delete the webhook later
+```
+
+</CodeGroup>
+
+<Warning>
+  The `authToken` is returned only in the creation response. Subsequent listing calls return `authTokenPreview` (a masked version) — never the full value. Save your `authToken` securely at creation time, for example in your secrets manager.
+</Warning>
+
+---
+
+## Event types
+
+Specify one or more of the following event names in the `events` array when registering your webhook.
+
+| Event                   | Trigger                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `pix.in.received`       | A Pix was sent directly to your registered Pix key (no charge created).   |
+| `pix.charge.paid`       | A charge you created was paid by the payer.                                |
+| `pix.charge.expired`    | A charge reached its expiration time without being paid.                   |
+| `pix.charge.refunded`   | A paid charge was refunded (partially or in full).                         |
+| `pix.payout.succeeded`  | An outgoing Pix transfer (by key or QR Code) settled successfully.         |
+| `pix.payout.failed`     | An outgoing Pix transfer failed definitively.                              |
+| `pix.payout.cancelled`  | An outgoing Pix transfer was cancelled.                                    |
+| `pix.payout.refunded`   | An outgoing Pix transfer was refunded (partially or in full).              |
+
+<Note>
+  The event names in the API use `pix.payout.*` for outgoing transfer events. This matches what you subscribe to and what appears in the `event` field of the webhook payload.
+</Note>
+
+---
+
+## Webhook payload format
+
+Every delivery is an HTTP `POST` to your registered URL with:
+- **Body:** `Content-Type: application/json` with the envelope `{ "event": "...", "data": { ... } }`
+- **Header `webhook-event-type`:** Same value as the `event` field. Useful for routing before parsing the body.
+- **Header `Authorization`:** `Bearer <authToken>` if you set one at registration.
+
+```json
+{
+  "event": "pix.charge.paid",
+  "data": {
+    "tag": "order-9821",
+    "txid": "a7b2507c757f4881859d6f72efc4309d",
+    "chargeId": "cmor30g1s002ungqkovmpy3b7",
+    "endToEndId": "E18236120202605041054s07e2c3edef",
+    "movementId": "cmor30wh50036nxqkuzw3fqpv",
+    "occurredAt": "2026-05-04T10:54:13.879Z",
+    "amountCents": "300",
+    "refundEndToEndId": null
+  }
+}
+```
+
+### Headers sent on every delivery
+
+| Header               | Value                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `Content-Type`       | `application/json`                                                                        |
+| `webhook-event-type` | The event name (e.g. `pix.charge.paid`). Same value as `event` in the body.              |
+| `Authorization`      | `Bearer <authToken>` — only present if you set an `authToken` when registering.           |
+
+---
+
+## Handling webhooks in your server
+
+Parse the `Authorization` header to verify the request, persist the raw event, then respond with `200` immediately. Process the event asynchronously in a background queue.
+
+<CodeGroup>
+
+```javascript Node.js (Express)
+import express from "express";
+import crypto from "node:crypto";
+
+const app = express();
+
+function timingSafeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
+app.post("/webhooks/stater", express.json(), (req, res) => {
+  const incoming = req.headers["authorization"] ?? "";
+  const expected = `Bearer ${process.env.STRIC_WEBHOOK_SECRET}`;
+
+  if (!timingSafeEqual(incoming, expected)) {
+    return res.status(401).end();
+  }
+
+  // req.body.event === req.headers["webhook-event-type"]
+  // The useful payload is in req.body.data
+  saveEventToDatabase(req.body);   // Persist synchronously before responding
+  res.status(200).end();           // Respond fast — within 5 seconds
+
+  enqueueForProcessing(req.body);  // Handle async in a background worker
+});
+```
+
+```python Python (Flask)
+import hmac
+import os
+from flask import Flask, request, abort
+from threading import Thread
+
+app = Flask(__name__)
+EXPECTED_TOKEN = f"Bearer {os.environ['STRIC_WEBHOOK_SECRET']}"
+
+def process_event(payload):
+    # Your business logic here
+    pass
+
+@app.post("/webhooks/stater")
+def stater_webhook():
+    authorization = request.headers.get("Authorization", "")
+
+    if not hmac.compare_digest(authorization, EXPECTED_TOKEN):
+        abort(401)
+
+    payload = request.get_json()
+    save_event_to_database(payload)       # Persist first
+
+    Thread(target=process_event, args=(payload,)).start()
+    return {"ok": True}, 200
+```
+
+</CodeGroup>
+
+---
+
+## Webhook security
+
+Stater Platform authenticates itself to your server using the `authToken` you set at registration. Validate it on every request:
+
+- **Always use constant-time comparison** (`crypto.timingSafeEqual` in Node.js, `hmac.compare_digest` in Python). Never use `==` or `===` — these are vulnerable to timing attacks.
+- **Respond with `200` within 5 seconds.** Stater Platform may treat slow or non-responding endpoints as failures. Persist the event and return immediately, then process asynchronously.
+- **Deduplicate events.** Stater Platform may redeliver an event in some failure scenarios. Deduplicate by `endToEndId`, `chargeId`, or other stable fields within `data`. If an `eventId` is present in the envelope, use it as your primary deduplication key.
+- **Log the raw event body** before processing. This lets you replay events if your business logic changes or encounters a bug.
+
+<Tip>
+  During local development, use [ngrok](https://ngrok.com/) or [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/) to expose your local server publicly. Register the generated HTTPS URL as your webhook URL for testing. In production, always use a stable URL under your own domain.
+</Tip>
+
+---
+
+## Managing webhooks
+
+### List all webhooks
+
+```bash curl
+curl "https://stater.stric.io/v1/pix-accounts/$ACCOUNT_ID/webhooks" \
+  -H "Authorization: Bearer $STRIC_API_KEY"
+```
+
+### Get a webhook by ID
+
+```bash curl
+curl "https://stater.stric.io/v1/pix-accounts/$ACCOUNT_ID/webhooks/$WEBHOOK_ID" \
+  -H "Authorization: Bearer $STRIC_API_KEY"
+```
+
+### Delete a webhook
+
+```bash curl
+curl -X DELETE \
+  "https://stater.stric.io/v1/pix-accounts/$ACCOUNT_ID/webhooks/$WEBHOOK_ID" \
+  -H "Authorization: Bearer $STRIC_API_KEY"
+```
+
+Deleting a webhook disables it immediately. Future events are no longer delivered to that URL.
+
+<Note>
+  The `authTokenPreview` field in list and get responses is a masked version of your original token — not the full value. If you lose your `authToken`, delete the webhook and create a new one with a fresh token.
+</Note>

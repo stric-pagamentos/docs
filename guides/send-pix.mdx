@@ -1,0 +1,325 @@
+---
+title: "Send a Pix transfer with Stater Platform"
+description: "Transfer funds via Pix key or BR Code (copia e cola). Look up the key holder first, then initiate the payout and confirm settlement via webhook or polling."
+---
+
+Stater Platform gives you two ways to send a Pix payment: by Pix key (CPF, CNPJ, email, phone, or EVP) or by scanning a QR Code / pasting a BR Code (copia e cola). Both flows are asynchronous — the initial response tells you the transfer was accepted, and the final status arrives via webhook or polling.
+
+## Option A: Send by Pix key
+
+<Steps>
+  <Step title="Look up the key holder">
+    Call `POST /v1/dict/lookup` to resolve the recipient's name and bank details before initiating the transfer.
+  </Step>
+  <Step title="Create the transfer">
+    Call `POST /v1/payouts` with the key, key type, and amount. Attach the `dictLookupId` from the previous step for auditability.
+  </Step>
+  <Step title="Confirm settlement">
+    Listen for a `pix.payout.completed` or `pix.payout.failed` webhook event (recommended), or poll `GET /v1/payouts/{id}`.
+  </Step>
+</Steps>
+
+### Step 1: Look up the key holder (`POST /v1/dict/lookup`)
+
+Resolve the recipient's name, bank, and account details from their Pix key before sending money. The response includes an `id` (`dictLookupId`) you can attach to the transfer in the next step.
+
+| Field        | Type   | Required | Description                                         |
+| ------------ | ------ | -------- | --------------------------------------------------- |
+| `pixKey`     | string | Yes      | The key value (formatted per type).                 |
+| `pixKeyType` | string | Yes      | One of: `CPF`, `CNPJ`, `EMAIL`, `PHONE`, or `EVP`. |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST "https://stater.stric.io/v1/dict/lookup" \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "pixKey": "11999999999",
+    "pixKeyType": "PHONE"
+  }'
+```
+
+```javascript Node.js
+import { randomUUID } from "node:crypto";
+
+const response = await fetch("https://stater.stric.io/v1/dict/lookup", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.STRIC_API_KEY}`,
+    "Idempotency-Key": randomUUID(),
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    pixKey: "11999999999",
+    pixKeyType: "PHONE",
+  }),
+});
+
+const data = await response.json();
+console.log(data.owner.name); // Show this to the user before payment
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "id": "dlk_01HXYZABC",
+  "key": "11999999999",
+  "keyType": "PHONE",
+  "owner": { "name": "Maria Silva", "document": "***.123.456-**" },
+  "bankName": "Banco Exemplo",
+  "ispb": "12345678",
+  "branch": "0001",
+  "account": "1234567",
+  "accountType": "CACC",
+  "cached": false
+}
+```
+
+<Warning>
+  **Showing `owner.name` to the user before they confirm payment is a regulatory requirement under the Brazilian Pix rules.** Always display the recipient's name on the confirmation screen. This also protects your users against misdirected transfers.
+</Warning>
+
+### Step 2: Create the transfer (`POST /v1/payouts`)
+
+Send the Pix key, key type, and amount in centavos. Include `dictLookupId` from Step 1 to link the lookup to this transfer for auditing purposes.
+
+| Field          | Type   | Required | Description                                              |
+| -------------- | ------ | -------- | -------------------------------------------------------- |
+| `pixKey`       | string | Yes      | The recipient's Pix key value.                           |
+| `pixKeyType`   | string | Yes      | `CPF`, `CNPJ`, `EMAIL`, `PHONE`, or `EVP`.              |
+| `amountCents`  | string | Yes      | Amount in centavos as a string. `"10000"` = R$ 100.00.  |
+| `dictLookupId` | string | No       | The `id` returned by `POST /v1/dict/lookup`.             |
+| `description`  | string | No       | Free-text memo (max 256 characters).                     |
+
+<CodeGroup>
+
+```bash curl
+curl -X POST "https://stater.stric.io/v1/payouts" \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: transfer-order-12345" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "pixKey": "11999999999",
+    "pixKeyType": "PHONE",
+    "dictLookupId": "dlk_01HXYZABC",
+    "amountCents": "10000",
+    "description": "Payment for order #12345"
+  }'
+```
+
+```javascript Node.js
+const response = await fetch("https://stater.stric.io/v1/payouts", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.STRIC_API_KEY}`,
+    "Idempotency-Key": "transfer-order-12345",
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    pixKey: "11999999999",
+    pixKeyType: "PHONE",
+    dictLookupId: "dlk_01HXYZABC",
+    amountCents: "10000",
+    description: "Payment for order #12345",
+  }),
+});
+
+const { payoutId, status, kind } = await response.json();
+// kind: "submitted" | "rejected" | "submitted_unknown"
+// status starts as PENDING or PROCESSING — settlement is asynchronous
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "kind": "submitted",
+  "payoutId": "pyt_01JXYZDEF",
+  "status": "PENDING"
+}
+```
+
+The initial `status` is `PENDING` or `PROCESSING`. Settlement is asynchronous — the final outcome arrives via webhook or polling.
+
+<Note>
+  `"amountCents": "10000"` equals **R$ 100,00**. All monetary amounts in Stater Platform are strings in centavos.
+</Note>
+
+### Step 3: Confirm settlement
+
+#### Option A — Webhook (recommended)
+
+Register a webhook endpoint and subscribe to `pix.payout.succeeded` (transfer completed) and `pix.payout.failed` (transfer failed). Stater Platform posts the event to your URL as soon as the status changes. See the [Webhooks guide](/guides/webhooks) for setup instructions and payload examples.
+
+#### Option B — Poll `GET /v1/payouts/{id}`
+
+<CodeGroup>
+
+```bash curl
+curl "https://stater.stric.io/v1/payouts/$PAYOUT_ID" \
+  -H "Authorization: Bearer $STRIC_API_KEY"
+```
+
+```javascript Node.js
+const response = await fetch(
+  `https://stater.stric.io/v1/payouts/${payoutId}`,
+  { headers: { "Authorization": `Bearer ${process.env.STRIC_API_KEY}` } }
+);
+const { status } = await response.json();
+// PENDING | PROCESSING | SUBMITTED_UNKNOWN | SUCCEEDED | FAILED | CANCELLED | REFUNDED | STUCK
+```
+
+</CodeGroup>
+
+<Warning>
+  Polling in a tight loop will trigger a `429 Too Many Requests` error. If you must poll, use intervals of at least 30 seconds with exponential backoff. Webhooks are the preferred approach.
+</Warning>
+
+---
+
+## Option B: Pay a QR Code / BR Code
+
+If you have a BR Code string (copia e cola) instead of a Pix key, you must decode it first. There is no way to pay a QR Code without going through the decode step.
+
+<Steps>
+  <Step title="Decode the BR Code">
+    Call `POST /v1/qr-code/decode` to validate the code and retrieve the amount, recipient details, and a `qrCodeDecodeId` for the next step.
+  </Step>
+  <Step title="Pay the QR Code">
+    Call `POST /v1/payouts/qr-code` with the BR Code, `amountCents`, and `qrCodeDecodeId`. Settlement works the same way as a key-based transfer — you receive `pix.payout.*` webhook events.
+  </Step>
+</Steps>
+
+### Step 1: Decode the BR Code (`POST /v1/qr-code/decode`)
+
+The decode step validates the code, confirms the recipient, and returns the `id` you need to link the decode to the payment.
+
+<CodeGroup>
+
+```bash curl
+curl -X POST "https://stater.stric.io/v1/qr-code/decode" \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "pixCopyAndPaste": "00020126580014br.gov.bcb.pix..."
+  }'
+```
+
+```javascript Node.js
+import { randomUUID } from "node:crypto";
+
+const response = await fetch("https://stater.stric.io/v1/qr-code/decode", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.STRIC_API_KEY}`,
+    "Idempotency-Key": randomUUID(),
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    pixCopyAndPaste: "00020126580014br.gov.bcb.pix...",
+  }),
+});
+
+const decoded = await response.json();
+// decoded.receiverName, decoded.amountCents, decoded.isAmountEditable
+// Show decoded.receiverName to the user before confirming
+```
+
+</CodeGroup>
+
+**Response:**
+
+```json
+{
+  "id": "qrd_01HXYZGHI",
+  "pixCopyAndPaste": "00020126580014br.gov.bcb.pix...",
+  "pixKey": "joao@example.com",
+  "pixKeyType": "EMAIL",
+  "amountCents": "5000",
+  "isAmountEditable": false,
+  "receiverName": "João Souza",
+  "receiverDocument": "123.456.789-00",
+  "institutionName": "Banco Exemplo",
+  "expiresAt": "2026-05-08T00:00:00Z",
+  "cached": false
+}
+```
+
+<Warning>
+  Display `receiverName` (and the amount, if fixed) to the user for confirmation before proceeding to payment. This is required by Pix regulations.
+</Warning>
+
+### Step 2: Pay the QR Code (`POST /v1/payouts/qr-code`)
+
+<CodeGroup>
+
+```bash curl
+curl -X POST "https://stater.stric.io/v1/payouts/qr-code" \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: qr-payment-order-67890" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "pixCopyAndPaste": "00020126580014br.gov.bcb.pix...",
+    "amountCents": "5000",
+    "qrCodeDecodeId": "qrd_01HXYZGHI"
+  }'
+```
+
+```javascript Node.js
+const response = await fetch("https://stater.stric.io/v1/payouts/qr-code", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.STRIC_API_KEY}`,
+    "Idempotency-Key": "qr-payment-order-67890",
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    pixCopyAndPaste: "00020126580014br.gov.bcb.pix...",
+    amountCents: "5000",
+    qrCodeDecodeId: "qrd_01HXYZGHI",
+  }),
+});
+
+const { payoutId, status } = await response.json();
+```
+
+</CodeGroup>
+
+The response and settlement confirmation flow are identical to Option A (key-based transfer): listen for `pix.payout.succeeded` or `pix.payout.failed`, or poll `GET /v1/payouts/{id}`.
+
+---
+
+## Error handling
+
+| Error code              | HTTP | What happened                                    | What to do                                                  |
+| ----------------------- | ---- | ------------------------------------------------ | ----------------------------------------------------------- |
+| `DICT_KEY_NOT_FOUND`    | 404  | The Pix key doesn't exist in the directory.      | Ask the user to verify the key and try again.               |
+| `INSUFFICIENT_BALANCE`  | 422  | Your account balance is too low.                 | Block the operation and notify the user to top up.          |
+| `LIMIT_EXCEEDED`        | 422  | Daily or nightly Pix limit reached.              | Inform the user and guide them to check their limits.       |
+| Request timeout         | —    | No response received before the request timed out. | Retry with the **same** `Idempotency-Key` — never create a second request with a new key. |
+
+<Tip>
+  When you receive a `submitted_unknown` response (502), the platform could not determine the outcome before the timeout. Stater Platform will resolve the transfer status by background polling and send you a webhook when it's done. Do not retry with a new `Idempotency-Key`.
+</Tip>
+
+---
+
+## Reconciliation
+
+Follow this pattern to ensure every transfer is tracked reliably:
+
+1. **Persist your `Idempotency-Key`** in your database before calling `POST /v1/payouts`. If the request times out, you can retry safely with the same key.
+2. **Receive the webhook** — subscribe to `pix.payout.succeeded` and `pix.payout.failed` on your webhook endpoint.
+3. **Verify the financial movement** by calling `GET /v1/payouts/{id}/movement`, which returns the debit entry generated for that transfer including `feeAmount` and `balanceAfter`.
+
+<Tip>
+  Run a periodic reconciliation job that compares your internal records against `GET /v1/payouts` (filtered by status) to catch any transfers that webhooks may have missed.
+</Tip>

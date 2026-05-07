@@ -1,0 +1,130 @@
+---
+title: "Safe retries with idempotency keys"
+description: "All POST requests to Stater require an Idempotency-Key header. Reusing the same key safely retries a request without creating duplicate transactions."
+---
+
+Network failures and timeouts are inevitable. Without idempotency, retrying a failed request risks creating duplicate payments or charges. Stater Platform prevents this by requiring an `Idempotency-Key` header on every `POST` request—if you replay the same request, you get the original response without any duplicate side effects.
+
+## How it works
+
+1. Generate a unique key on your client (for example, a UUID v4).
+2. Send it in the `Idempotency-Key` header with your `POST` request.
+3. Stater records the result of the first successful request for that key.
+4. If you repeat the same request (same method, path, and body), Stater returns the original response without executing the operation again.
+5. If you reuse the same key with a **different body**, Stater returns `409 CONFLICT`.
+
+```http
+POST /v1/payouts HTTP/1.1
+Authorization: Bearer <your-api-key>
+Idempotency-Key: 8f3b9c2e-1a4d-4f5a-9b2c-7e8f0a1d2c3b
+Content-Type: application/json
+```
+
+## Key constraints
+
+| Rule | Value |
+| ---- | ----- |
+| Minimum length | 8 characters |
+| Maximum length | 64 characters |
+| Scope | Per API key |
+| Conflict behavior | `409 CONFLICT` when the same key is used with a different body |
+
+## Generating and using idempotency keys
+
+<CodeGroup>
+
+```bash curl
+# Generate a UUID and use it as the idempotency key
+KEY=$(uuidgen)
+
+curl -X POST https://stater.stric.io/v1/payouts \
+  -H "Authorization: Bearer $STRIC_API_KEY" \
+  -H "Idempotency-Key: $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"pixKey": "recipient@example.com", "pixKeyType": "EMAIL", "amountCents": "5000"}'
+```
+
+```python Python
+import os
+import uuid
+import requests
+
+idempotency_key = str(uuid.uuid4())
+
+response = requests.post(
+    "https://stater.stric.io/v1/payouts",
+    headers={
+        "Authorization": f"Bearer {os.environ['STRIC_API_KEY']}",
+        "Idempotency-Key": idempotency_key,
+        "Content-Type": "application/json",
+    },
+    json={
+        "pixKey": "recipient@example.com",
+        "pixKeyType": "EMAIL",
+        "amountCents": "5000",
+    },
+)
+```
+
+```javascript Node.js
+import { randomUUID } from "crypto";
+
+const idempotencyKey = randomUUID();
+
+const response = await fetch("https://stater.stric.io/v1/payouts", {
+  method: "POST",
+  headers: {
+    "Authorization": `Bearer ${process.env.STRIC_API_KEY}`,
+    "Idempotency-Key": idempotencyKey,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    pixKey: "recipient@example.com",
+    pixKeyType: "EMAIL",
+    amountCents: "5000",
+  }),
+});
+```
+
+</CodeGroup>
+
+## Best practices
+
+<AccordionGroup>
+  <Accordion title="Persist your key before sending the request" icon="database">
+    In critical systems, save the idempotency key to your database **before** calling the API. If your process crashes between generating the key and sending the request, you can resume using the same key and avoid duplicate operations.
+  </Accordion>
+  <Accordion title="Derive the key from a business entity ID" icon="link">
+    If you have a stable identifier in your system (such as a transfer order or payment record), use it as the basis for your key:
+
+    ```
+    Idempotency-Key: transfer-order-12345
+    ```
+
+    This approach makes retries predictable—even after a service restart, you know exactly which key to use.
+  </Accordion>
+  <Accordion title="Always retry with the same key" icon="rotate">
+    If a request times out and you don't know whether Stater processed it, retry with the **same idempotency key**. If the request was already processed, you'll receive the original response. If it wasn't, Stater executes it now.
+  </Accordion>
+  <Accordion title="Use one key per logical operation" icon="dice">
+    The key is scoped to a combination of API key + method + path + body. Using the same key across different endpoints won't cause a collision, but it creates ambiguity. Generate a fresh key for each distinct operation.
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+  Never skip the `Idempotency-Key` header on `POST` requests. Without it, Stater rejects the request with `400 VALIDATION_ERROR`. More importantly, if you implement retries without idempotency keys, you risk creating duplicate charges or payouts.
+</Warning>
+
+## Endpoints that require Idempotency-Key
+
+All `POST` endpoints in the API require this header:
+
+- `POST /v1/charges`
+- `POST /v1/charges/{id}/refresh`
+- `POST /v1/payouts`
+- `POST /v1/payouts/qr-code`
+- `POST /v1/qr-code/decode`
+- `POST /v1/dict/lookup`
+- `POST /v1/pix-accounts/{id}/webhooks`
+
+`GET` and `DELETE` requests do not use `Idempotency-Key`.
